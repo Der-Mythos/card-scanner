@@ -35,11 +35,15 @@
     <p id="empty">No cards yet. Scan your first one.</p>
     <ul id="list"></ul>
     <div class="row">
+      <select id="which" aria-label="Which cards to sell"><option value="all">All cards</option><option value="duplicates">Duplicates only</option></select>
+      <button id="sell" class="primary">Export for selling</button>
+    </div>
+    <div class="row">
       <button id="csv">Export CSV</button>
       <button id="backup">Backup</button>
       <label class="btn">Restore<input type="file" id="restore" accept=".json,application/json" hidden></label>
     </div>
-    <p class="hint">Cardmarket prices via TCGdex, updated daily. Condition and card language are not taken into account.</p>
+    <p class="hint">Cardmarket prices via TCGdex, updated daily. Market prices do not reflect condition or card language; set your own selling price.</p>
   </section>
 </main>
 <div id="sheet" hidden><button id="close" aria-label="Close">✕</button><div id="sheet-body"></div></div>

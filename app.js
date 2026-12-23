@@ -1,6 +1,7 @@
 import { loadIndex, match } from './matcher.js';
 import { fetchCard, priceOf, variantsOf, VARIANTS, cardmarketUrl, euro } from './prices.js';
 import * as db from './db.js';
+import { CONDITIONS, LANGUAGES, condOf, langOf, keyOf, sellFile } from './sell.js';
 
 // Add more games here later: each needs its own index folder and price source.
 const GAME = { id: 'pokemon', data: './data/pokemon/' };
@@ -111,12 +112,21 @@ async function scanPhoto(file) {
 }
 
 // ---------- result sheet ----------
-async function addToCollection(c, variant, card, price) {
-  const key = `${GAME.id}|${c.id}|${variant}`;
+const picker = (label, options, value, onchange) => {
+  const n = el('select', { ariaLabel: label }, ...options.map(([v, t]) => el('option', { value: v, textContent: t })));
+  n.value = value;
+  n.onchange = () => onchange?.(n.value);
+  return n;
+};
+const conditionPicker = (value, on) => picker('Condition', Object.entries(CONDITIONS), value, on);
+const languagePicker = (value, on) => picker('Card language', LANGUAGES.map((l) => [l, l]), value, on);
+
+async function addToCollection(c, variant, price, condition, language) {
+  const key = keyOf(GAME.id, c.id, variant, condition, language);
   const old = await db.get(key);
   const now = new Date().toISOString();
   await db.put({
-    ...(old ?? { key, game: GAME.id, id: c.id, variant, added: now, history: [] }),
+    ...(old ?? { key, game: GAME.id, id: c.id, variant, condition, language, added: now, history: [] }),
     name: c.name, de: c.de, num: c.num, count: c.count, setName: c.setName, img: c.img,
     qty: (old?.qty ?? 0) + 1,
     price: price ?? old?.price ?? null,
@@ -147,8 +157,10 @@ async function select(hits, n, autoAdd) {
   const c = info(hits[n].card);
   const body = $('#sheet-body');
   const priceBox = el('div', { className: 'price' }, 'Loading price…');
-  const variantSel = el('select', { disabled: true });
+  const variantSel = el('select', { disabled: true, ariaLabel: 'Variant' });
   const addBtn = el('button', { className: 'primary', textContent: 'Add to collection', disabled: true });
+  const cond = conditionPicker(localStorage.condition ?? 'NM', (v) => (localStorage.condition = v));
+  const lang = languagePicker(localStorage.language ?? 'German', (v) => (localStorage.language = v));
   const others = el('div', { className: 'others' }, ...hits.map((h, i) => {
     const o = info(h.card);
     return el('img', {
@@ -166,6 +178,7 @@ async function select(hits, n, autoAdd) {
         priceBox)),
     el('p', { className: 'hint', textContent: 'Wrong card? Tap the right one:' }),
     others,
+    el('div', { className: 'row' }, cond, lang),
     el('div', { className: 'row' }, variantSel, addBtn));
 
   let card = null;
@@ -188,7 +201,7 @@ async function select(hits, n, autoAdd) {
   const add = async () => {
     addBtn.disabled = true;
     const price = card && priceOf(card, variantSel.value);
-    const undo = await addToCollection(c, variantSel.value, card, price);
+    const undo = await addToCollection(c, variantSel.value, price, cond.value, lang.value);
     toast(`Added ${c.name}`, undo);
     close(hits[n].card);
   };
@@ -223,6 +236,26 @@ async function renderCollection() {
       else if (confirm(`Remove ${e.name}?`)) await db.remove(e.key);
       renderCollection();
     };
+    // A new condition or language moves the entry, merging with one already there.
+    const move = async (patch) => {
+      const next = { ...e, condition: condOf(e), language: langOf(e), ...patch };
+      next.key = keyOf(e.game, e.id, e.variant, next.condition, next.language);
+      if (next.key !== e.key) {
+        const other = await db.get(next.key);
+        await db.put(other ? { ...other, qty: other.qty + e.qty } : next);
+        await db.remove(e.key);
+      }
+      renderCollection();
+    };
+    const ask = el('input', {
+      type: 'number', inputMode: 'decimal', min: '0.02', step: '0.01', ariaLabel: 'Selling price in EUR',
+      value: e.ask ?? '', placeholder: now ? now.toFixed(2) : 'Price',
+      onchange: async () => {
+        const v = parseFloat(ask.value);
+        e.ask = v > 0 ? v : null;
+        await db.put(e);
+      },
+    });
     return el('li', {},
       el('img', { src: e.img, alt: '', loading: 'lazy' }),
       el('div', { className: 'grow' },
@@ -231,7 +264,11 @@ async function renderCollection() {
         el('span', {},
           euro(now),
           Math.abs(diff) >= 1 ? el('em', { className: diff > 0 ? 'up' : 'down', textContent: ` ${diff > 0 ? '▲' : '▼'} ${Math.abs(diff).toFixed(0)}%` }) : null,
-          e.price?.idProduct ? el('a', { href: cardmarketUrl(e.price.idProduct), target: '_blank', rel: 'noopener', textContent: ' ↗' }) : null)),
+          e.price?.idProduct ? el('a', { href: cardmarketUrl(e.price.idProduct), target: '_blank', rel: 'noopener', textContent: ' ↗' }) : null),
+        el('div', { className: 'listing' },
+          conditionPicker(condOf(e), (v) => move({ condition: v })),
+          languagePicker(langOf(e), (v) => move({ language: v })),
+          el('label', {}, 'Sell €', ask))),
       el('div', { className: 'qty' },
         el('button', { textContent: '−', onclick: () => change(-1) }),
         el('span', { textContent: e.qty }),
@@ -272,10 +309,16 @@ function download(name, type, text) {
 }
 $('#csv').onclick = async () => {
   const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const rows = [['Name', 'German name', 'Set', 'Number', 'Variant', 'Quantity', 'Price EUR', 'Updated'],
-    ...(await db.all()).map((e) => [e.name, e.de, e.setName, `${e.num}/${e.count}`, VARIANTS[e.variant], e.qty,
+  const rows = [['Name', 'German name', 'Set', 'Number', 'Variant', 'Condition', 'Language', 'Quantity', 'Price EUR', 'Updated'],
+    ...(await db.all()).map((e) => [e.name, e.de, e.setName, `${e.num}/${e.count}`, VARIANTS[e.variant], condOf(e), langOf(e), e.qty,
       e.price?.value?.toFixed(2).replace('.', ','), e.updated?.slice(0, 10)])];
   download('collection.csv', 'text/csv', '\ufeff' + rows.map((r) => r.map(cell).join(';')).join('\r\n'));
+};
+$('#sell').onclick = async () => {
+  const { text, cards, skipped } = sellFile(await db.all(), $('#which').value === 'duplicates');
+  if (!cards) return toast(skipped ? 'No Cardmarket ID yet. Tap “Update prices” first.' : 'Nothing to sell in this selection');
+  toast(`Cards exported: ${cards}${skipped ? `, ${skipped} without Cardmarket ID left out` : ''}`);
+  download('powertools-import.csv', 'text/csv', text);
 };
 $('#backup').onclick = async () => download('collection-backup.json', 'application/json', JSON.stringify(await db.all()));
 $('#restore').onchange = async (ev) => {

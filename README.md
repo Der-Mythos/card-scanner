@@ -11,6 +11,11 @@ Use the home screen icon from then on: Safari can delete the data of ordinary we
 - Prices and card data: [TCGdex](https://tcgdex.dev) (free, no account). Cardmarket prices in EUR, updated daily.
 - The collection is stored only on the phone. Use "Backup" now and then.
 
+## Selling on Cardmarket
+In the collection set condition, language and selling price (empty = Cardmarket trend), then "Export for selling".
+Upload the file at TCG PowerTools (file import) and check the column assignment before publishing.
+The column names follow third-party guides, so try a few cards first.
+
 ## New sets
 Run these two commands, then publish `data/pokemon` again (needs Python with numpy and Pillow):
 
