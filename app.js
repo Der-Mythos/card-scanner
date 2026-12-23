@@ -1,0 +1,321 @@
+import { loadIndex, match } from './matcher.js';
+import { fetchCard, priceOf, variantsOf, VARIANTS, cardmarketUrl, euro } from './prices.js';
+import * as db from './db.js';
+
+// Add more games here later: each needs its own index folder and price source.
+const GAME = { id: 'pokemon', data: './data/pokemon/' };
+
+const $ = (s) => document.querySelector(s);
+const video = $('#video'), guideEl = $('#guide'), statusEl = $('#status');
+const work = document.createElement('canvas');
+let index, stream, busy = false, paused = false, last = null, rejected = null;
+
+const el = (tag, props = {}, ...kids) => {
+  const n = Object.assign(document.createElement(tag), props);
+  n.append(...kids.filter((k) => k != null));
+  return n;
+};
+const info = (i) => {
+  const [id, name, de, num, set, img] = index.cards[i];
+  const s = index.sets[set];
+  return { id, name, de, num, setName: s.n, count: s.c, img: 'https://assets.tcgdex.net/' + img + '/low.webp' };
+};
+const toast = (text, undo) => {
+  const t = $('#toast');
+  t.replaceChildren(text, ...(undo ? [el('button', { textContent: 'Undo', onclick: () => { undo(); t.hidden = true; } })] : []));
+  t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => (t.hidden = true), 4000);
+};
+
+// ---------- camera and recognition ----------
+async function startCamera() {
+  if (stream || !index) return;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } },
+    });
+    video.srcObject = stream;
+    await video.play();
+    statusEl.textContent = 'Fill the frame with one card';
+  } catch (e) {
+    stream = null;
+    statusEl.textContent = 'No camera access. Use “Photo” instead.';
+  }
+}
+function stopCamera() {
+  stream?.getTracks().forEach((t) => t.stop());
+  stream = null;
+}
+
+// Cut the region around the card out of a video frame or photo, card about 240px wide.
+function grab(source, sw, sh, rect) {
+  const pad = 0.15, scale = 240 / rect.w;
+  const x = rect.x - rect.w * pad, y = rect.y - rect.h * pad;
+  const w = rect.w * (1 + 2 * pad), h = rect.h * (1 + 2 * pad);
+  work.width = Math.round(w * scale);
+  work.height = Math.round(h * scale);
+  const ctx = work.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, work.width, work.height);
+  ctx.drawImage(source, -x * scale, -y * scale, sw * scale, sh * scale);
+  return {
+    img: ctx.getImageData(0, 0, work.width, work.height),
+    guide: { cx: work.width / 2, cy: work.height / 2, w: rect.w * scale, h: rect.h * scale },
+  };
+}
+
+// Map the on-screen guide into video pixels (the video is shown with object-fit: cover).
+function guideInVideo() {
+  const v = video.getBoundingClientRect(), g = guideEl.getBoundingClientRect();
+  const s = Math.max(v.width / video.videoWidth, v.height / video.videoHeight);
+  const ox = (v.width - video.videoWidth * s) / 2, oy = (v.height - video.videoHeight * s) / 2;
+  return { x: (g.left - v.left - ox) / s, y: (g.top - v.top - oy) / s, w: g.width / s, h: g.height / s };
+}
+
+const CONFIDENT = { score: 0.6, margin: 0.03 };
+
+async function scanFrame(manual = false) {
+  if (busy || (paused && !manual) || !stream || !video.videoWidth) return;
+  busy = true;
+  try {
+    const { img, guide } = grab(video, video.videoWidth, video.videoHeight, guideInVideo());
+    const hits = match(index, img, guide);
+    const [a, b] = hits;
+    if (manual) return showResult(hits);
+    const sure = a.score > CONFIDENT.score && a.score - b.score > CONFIDENT.margin;
+    const likely = a.score > CONFIDENT.score;
+    if (likely && last === a.card && a.card !== rejected) {
+      showResult(hits, sure);
+    } else {
+      statusEl.textContent = likely ? 'Hold still…' : 'Fill the frame with one card';
+      if (a.card !== rejected) rejected = null;
+    }
+    last = likely ? a.card : null;
+  } finally {
+    busy = false;
+  }
+}
+setInterval(() => {
+  if ($('#scan').classList.contains('active') && !document.hidden) scanFrame();
+}, 700);
+
+async function scanPhoto(file) {
+  const bmp = await createImageBitmap(file);
+  // Assume the card fills most of the photo and is centred.
+  const h = Math.min(bmp.height * 0.85, (bmp.width * 0.85 * 88) / 63), w = (h * 63) / 88;
+  const { img, guide } = grab(bmp, bmp.width, bmp.height,
+    { x: (bmp.width - w) / 2, y: (bmp.height - h) / 2, w, h });
+  showResult(match(index, img, guide));
+}
+
+// ---------- result sheet ----------
+async function addToCollection(c, variant, card, price) {
+  const key = `${GAME.id}|${c.id}|${variant}`;
+  const old = await db.get(key);
+  const now = new Date().toISOString();
+  await db.put({
+    ...(old ?? { key, game: GAME.id, id: c.id, variant, added: now, history: [] }),
+    name: c.name, de: c.de, num: c.num, count: c.count, setName: c.setName, img: c.img,
+    qty: (old?.qty ?? 0) + 1,
+    price: price ?? old?.price ?? null,
+    history: price ? addPoint(old?.history ?? [], price.value) : old?.history ?? [],
+    updated: price ? now : old?.updated ?? null,
+  });
+  navigator.storage?.persist?.();
+  return async () => { old ? await db.put(old) : await db.remove(key); renderCollection(); };
+}
+const addPoint = (history, value) => {
+  const d = new Date().toISOString().slice(0, 10);
+  return [...history.filter((p) => p.d !== d), { d, v: value }].slice(-365);
+};
+
+let shown = 0;
+async function showResult(hits, sure = false) {
+  paused = true;
+  navigator.vibrate?.(50);
+  statusEl.textContent = '';
+  const sheet = $('#sheet');
+  sheet.hidden = false;
+  const auto = sure && $('#auto').checked;
+  await select(hits, 0, auto);
+}
+
+async function select(hits, n, autoAdd) {
+  const token = ++shown;
+  const c = info(hits[n].card);
+  const body = $('#sheet-body');
+  const priceBox = el('div', { className: 'price' }, 'Loading price…');
+  const variantSel = el('select', { disabled: true });
+  const addBtn = el('button', { className: 'primary', textContent: 'Add to collection', disabled: true });
+  const others = el('div', { className: 'others' }, ...hits.map((h, i) => {
+    const o = info(h.card);
+    return el('img', {
+      src: o.img, alt: o.name, className: i === n ? 'sel' : '', loading: 'lazy',
+      onclick: () => select(hits, i, false),
+    });
+  }));
+  body.replaceChildren(
+    el('div', { className: 'head' },
+      el('img', { src: c.img, alt: '' }),
+      el('div', {},
+        el('h2', { textContent: c.name }),
+        c.de ? el('p', { textContent: c.de }) : null,
+        el('p', { textContent: `${c.setName} · ${c.num}/${c.count}` }),
+        priceBox)),
+    el('p', { className: 'hint', textContent: 'Wrong card? Tap the right one:' }),
+    others,
+    el('div', { className: 'row' }, variantSel, addBtn));
+
+  let card = null;
+  try { card = await fetchCard(c.id); } catch { /* offline: can still add without price */ }
+  if (token !== shown) return;
+  const variants = card ? variantsOf(card) : ['normal'];
+  variantSel.replaceChildren(...variants.map((v) => el('option', { value: v, textContent: VARIANTS[v] })));
+  const paint = () => {
+    const p = card && priceOf(card, variantSel.value);
+    priceBox.replaceChildren(...(p ? [
+      el('strong', { textContent: euro(p.value) }),
+      el('small', { textContent: `trend · from ${euro(p.low)} · 30-day ${euro(p.avg30)}` }),
+      p.idProduct ? el('a', { href: cardmarketUrl(p.idProduct), target: '_blank', rel: 'noopener', textContent: 'Open on Cardmarket ↗' }) : null,
+    ].filter(Boolean) : [card ? 'No Cardmarket price for this card' : 'Offline – price will load later']));
+    return p;
+  };
+  paint();
+  variantSel.onchange = paint;
+  variantSel.disabled = addBtn.disabled = false;
+  const add = async () => {
+    addBtn.disabled = true;
+    const price = card && priceOf(card, variantSel.value);
+    const undo = await addToCollection(c, variantSel.value, card, price);
+    toast(`Added ${c.name}`, undo);
+    close(hits[n].card);
+  };
+  addBtn.onclick = add;
+  // Auto-add only when there is nothing to choose between.
+  if (autoAdd && variants.length === 1) add();
+}
+
+function close(card) {
+  shown++;
+  $('#sheet').hidden = true;
+  rejected = card ?? last;   // don't pop up again until another card is seen
+  last = null;
+  paused = false;
+}
+
+// ---------- collection ----------
+async function renderCollection() {
+  const entries = await db.all();
+  const sort = $('#sort').value, q = $('#search').value.trim().toLowerCase();
+  const value = (e) => (e.price?.value ?? 0) * e.qty;
+  const order = { value: (a, b) => value(b) - value(a), recent: (a, b) => b.added.localeCompare(a.added), name: (a, b) => a.name.localeCompare(b.name) };
+  $('#total').textContent = euro(entries.reduce((s, e) => s + value(e), 0));
+  $('#count').textContent = `${entries.reduce((s, e) => s + e.qty, 0)} cards`;
+  const list = entries.filter((e) => `${e.name} ${e.de} ${e.setName}`.toLowerCase().includes(q)).sort(order[sort]);
+  $('#list').replaceChildren(...list.map((e) => {
+    const first = e.history[0]?.v, now = e.price?.value;
+    const diff = first && now ? ((now - first) / first) * 100 : 0;
+    const change = async (d) => {
+      e.qty += d;
+      if (e.qty > 0) await db.put(e);
+      else if (confirm(`Remove ${e.name}?`)) await db.remove(e.key);
+      renderCollection();
+    };
+    return el('li', {},
+      el('img', { src: e.img, alt: '', loading: 'lazy' }),
+      el('div', { className: 'grow' },
+        el('b', { textContent: e.name }),
+        el('small', { textContent: `${e.setName} · ${e.num}/${e.count} · ${VARIANTS[e.variant]}` }),
+        el('span', {},
+          euro(now),
+          Math.abs(diff) >= 1 ? el('em', { className: diff > 0 ? 'up' : 'down', textContent: ` ${diff > 0 ? '▲' : '▼'} ${Math.abs(diff).toFixed(0)}%` }) : null,
+          e.price?.idProduct ? el('a', { href: cardmarketUrl(e.price.idProduct), target: '_blank', rel: 'noopener', textContent: ' ↗' }) : null)),
+      el('div', { className: 'qty' },
+        el('button', { textContent: '−', onclick: () => change(-1) }),
+        el('span', { textContent: e.qty }),
+        el('button', { textContent: '+', onclick: () => change(1) })));
+  }));
+  $('#empty').hidden = entries.length > 0;
+}
+
+let refreshing = false;
+async function refreshPrices(force = false) {
+  if (refreshing || !navigator.onLine) return;
+  refreshing = true;
+  const stale = (await db.all()).filter((e) => force || !e.updated || Date.now() - Date.parse(e.updated) > 20 * 3600e3);
+  let done = 0, failed = 0;
+  const next = async () => {
+    for (let e; (e = stale.pop());) {
+      try {
+        const price = priceOf(await fetchCard(e.id), e.variant);
+        const cur = await db.get(e.key);   // may have changed or been removed meanwhile
+        if (cur && price) await db.put({ ...cur, price, history: addPoint(cur.history, price.value), updated: new Date().toISOString() });
+        done++;
+      } catch { failed++; }
+    }
+  };
+  await Promise.all([next(), next(), next(), next()]);
+  refreshing = false;
+  if (done || failed) toast(`Prices updated: ${done}${failed ? `, ${failed} failed` : ''}`);
+  renderCollection();
+}
+
+// ---------- export / backup ----------
+function download(name, type, text) {
+  const file = new File([text], name, { type });
+  if (navigator.canShare?.({ files: [file] })) return navigator.share({ files: [file] }).catch(() => {});
+  const a = el('a', { href: URL.createObjectURL(file), download: name });
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+$('#csv').onclick = async () => {
+  const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const rows = [['Name', 'German name', 'Set', 'Number', 'Variant', 'Quantity', 'Price EUR', 'Updated'],
+    ...(await db.all()).map((e) => [e.name, e.de, e.setName, `${e.num}/${e.count}`, VARIANTS[e.variant], e.qty,
+      e.price?.value?.toFixed(2).replace('.', ','), e.updated?.slice(0, 10)])];
+  download('collection.csv', 'text/csv', '\ufeff' + rows.map((r) => r.map(cell).join(';')).join('\r\n'));
+};
+$('#backup').onclick = async () => download('collection-backup.json', 'application/json', JSON.stringify(await db.all()));
+$('#restore').onchange = async (ev) => {
+  try {
+    const entries = JSON.parse(await ev.target.files[0].text());
+    if (!Array.isArray(entries) || !entries.every((e) => e.key && e.id && Array.isArray(e.history) && e.qty > 0)) throw new Error();
+    for (const e of entries) await db.put(e);
+    toast(`Restored ${entries.length} entries`);
+    renderCollection();
+  } catch { toast('That is not a backup file'); }
+  ev.target.value = '';
+};
+
+// ---------- navigation ----------
+function tab(name) {
+  document.querySelectorAll('section, nav button').forEach((n) =>
+    n.classList.toggle('active', (n.id || n.dataset.tab) === name));
+  if (name === 'scan') startCamera();
+  else { stopCamera(); close(); renderCollection(); refreshPrices(); }
+}
+document.querySelectorAll('nav button').forEach((b) => (b.onclick = () => tab(b.dataset.tab)));
+$('#shutter').onclick = () => { rejected = null; scanFrame(true); };
+$('#photo').onchange = (e) => { if (e.target.files[0]) scanPhoto(e.target.files[0]); e.target.value = ''; };
+$('#close').onclick = () => close();
+$('#sort').onchange = $('#search').oninput = renderCollection;
+$('#refresh').onclick = () => refreshPrices(true);
+$('#auto').checked = localStorage.auto === '1';
+$('#auto').onchange = (e) => (localStorage.auto = e.target.checked ? '1' : '0');
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopCamera();
+  else if ($('#scan').classList.contains('active')) startCamera();
+});
+
+navigator.serviceWorker?.register('./sw.js');
+statusEl.textContent = 'Loading card database…';
+loadIndex(GAME.data).then((i) => {
+  index = i;
+  document.body.dataset.ready = '1';
+  $('#shutter').disabled = false;
+  statusEl.textContent = '';
+  startCamera();
+  refreshPrices();
+}).catch((e) => (statusEl.textContent = 'Could not load the card database: ' + e.message));

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="theme-color" content="#111318">
+<title>Card Scanner</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <section id="scan" class="active">
+    <video id="video" playsinline muted></video>
+    <div id="guide"></div>
+    <p id="status"></p>
+    <div class="controls">
+      <label class="btn">Photo<input type="file" id="photo" accept="image/*" hidden></label>
+      <button id="shutter" class="primary" disabled>Scan</button>
+      <label class="btn"><input type="checkbox" id="auto"> Auto-add</label>
+    </div>
+  </section>
+  <section id="collection">
+    <header>
+      <div><small id="count"></small><h1 id="total"></h1></div>
+      <button id="refresh">Update prices</button>
+    </header>
+    <div class="row">
+      <input id="search" type="search" placeholder="Search">
+      <select id="sort"><option value="value">By value</option><option value="recent">Newest</option><option value="name">By name</option></select>
+    </div>
+    <p id="empty">No cards yet. Scan your first one.</p>
+    <ul id="list"></ul>
+    <div class="row">
+      <button id="csv">Export CSV</button>
+      <button id="backup">Backup</button>
+      <label class="btn">Restore<input type="file" id="restore" accept=".json,application/json" hidden></label>
+    </div>
+    <p class="hint">Cardmarket prices via TCGdex, updated daily. Condition and card language are not taken into account.</p>
+  </section>
+</main>
+<div id="sheet" hidden><button id="close" aria-label="Close">✕</button><div id="sheet-body"></div></div>
+<div id="toast" hidden></div>
+<nav>
+  <button data-tab="scan" class="active">Scan</button>
+  <button data-tab="collection">Collection</button>
+</nav>
+<script type="module" src="app.js"></script>
+</body>
+</html>
