@@ -12,6 +12,9 @@ Use the home screen icon from then on: Safari can delete the data of ordinary we
 - The collection is stored only on the phone. Use "Backup" now and then.
 
 ## Selling on Cardmarket
+For large stacks tick "Batch" on the scan screen: sure matches are saved at once as Good (changeable, the choice is remembered); unsure ones still ask.
+Then check only the valuable cards ("Check condition", from a price you choose).
+
 In the collection set condition, language and selling price (empty = Cardmarket trend), then "Export for selling".
 Upload the file at TCG PowerTools (file import) and check the column assignment before publishing.
 The column names follow third-party guides, so try a few cards first.

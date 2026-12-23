@@ -44,5 +44,11 @@ em{font-style:normal;font-size:13px}.up{color:#5ed38a}.down{color:#ff7a7a}
 .listing select,.listing input{font-size:16px;padding:4px 6px;background:#272b35;color:inherit;border:0;border-radius:8px;max-width:130px}
 .listing label{display:flex;align-items:center;gap:4px;font-size:13px;color:#8a90a0}.listing input{width:80px}
 .row select{min-width:0}#sheet .row select{flex:1}
+.from{display:flex;align-items:center;gap:4px;white-space:nowrap}
+.from input{width:64px;font-size:16px;background:#272b35;color:inherit;border:0;border-radius:8px;padding:8px}
+.row{align-items:center;flex-wrap:wrap}
+#batch{position:absolute;left:10px;right:10px;bottom:72px;background:#1b1e26ee;border-radius:14px;padding:8px 10px}
+#batch .row{margin:6px 0 0;flex-wrap:nowrap}#batch select{flex:1;min-width:0}#batch button{flex:1}
+.listing button{font-size:13px;padding:4px 8px}
 #toast{position:fixed;left:16px;right:16px;bottom:90px;z-index:3;background:#eef0f4;color:#111;border-radius:12px;padding:10px 14px;display:flex;justify-content:space-between;align-items:center}
 #toast button{background:#111;color:#fff;padding:6px 12px}

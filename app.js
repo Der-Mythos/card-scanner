@@ -10,6 +10,7 @@ const $ = (s) => document.querySelector(s);
 const video = $('#video'), guideEl = $('#guide'), statusEl = $('#status');
 const work = document.createElement('canvas');
 let index, stream, busy = false, paused = false, last = null, rejected = null;
+let away = 0, unsure = 0, batch = null, queue = Promise.resolve(), limit = 100;
 
 const el = (tag, props = {}, ...kids) => {
   const n = Object.assign(document.createElement(tag), props);
@@ -75,6 +76,7 @@ function guideInVideo() {
   return { x: (g.left - v.left - ox) / s, y: (g.top - v.top - oy) / s, w: g.width / s, h: g.height / s };
 }
 
+const batchCondition = () => localStorage.batchCondition ?? 'GD';   // most cards are used
 const CONFIDENT = { score: 0.6, margin: 0.03 };
 
 async function scanFrame(manual = false) {
@@ -87,17 +89,67 @@ async function scanFrame(manual = false) {
     if (manual) return showResult(hits);
     const sure = a.score > CONFIDENT.score && a.score - b.score > CONFIDENT.margin;
     const likely = a.score > CONFIDENT.score;
-    if (likely && last === a.card && a.card !== rejected) {
-      showResult(hits, sure);
-    } else {
-      statusEl.textContent = likely ? 'Hold still…' : 'Fill the frame with one card';
-      if (a.card !== rejected) rejected = null;
-    }
+    // A card just handled counts again only after it has been out of view for two frames.
+    if (rejected !== null && (!likely || a.card !== rejected)) {
+      if (++away >= 2) rejected = null;
+    } else away = 0;
+    const stable = likely && last === a.card && a.card !== rejected;
     last = likely ? a.card : null;
+    if (!stable) {
+      unsure = 0;
+      statusEl.textContent = !likely ? 'Fill the frame with one card' : a.card === rejected ? 'Next card' : 'Hold still…';
+    } else if (!$('#auto').checked) showResult(hits);
+    else if (sure) await batchAdd(a.card);
+    else if (++unsure >= 3) showResult(hits);   // batch mode asks only when it stays unsure
   } finally {
     busy = false;
   }
 }
+
+// ---------- batch mode: recognised cards are saved without asking ----------
+async function batchAdd(i) {
+  rejected = i; away = 0; unsure = 0;
+  const c = info(i);
+  let card = null;
+  try { card = await fetchCard(c.id); } catch { /* offline: price follows later */ }
+  const variants = card ? variantsOf(card) : null;
+  batch = {
+    c, card, variants, n: 1, undo: null,
+    variant: !variants || variants.includes('normal') ? 'normal' : variants[0],
+    language: localStorage.language ?? 'German',
+    condition: batchCondition(),
+  };
+  navigator.vibrate?.(50);
+  statusEl.textContent = 'Saved. Next card';
+  await saveBatch();
+}
+// Re-saves the last scanned card, so variant, language and count can still be changed.
+function saveBatch() {
+  const b = batch;
+  return (queue = queue.then(async () => {
+    await b.undo?.();
+    const price = b.card && priceOf(b.card, b.variant);
+    b.undo = b.n ? await addToCollection(b.c, b.variant, price, b.condition, b.language,
+      { qty: b.n, checked: false, variants: b.variants }) : null;
+    if (batch !== b) return;
+    const bar = $('#batch');
+    bar.hidden = !b.n;
+    bar.replaceChildren(
+      el('b', { textContent: `${b.n}× ${b.c.name} · ${euro(price?.value)}` }),
+      el('div', { className: 'row' },
+        picker('Variant', (b.variants ?? [b.variant]).map((v) => [v, VARIANTS[v]]), b.variant, (v) => { b.variant = v; saveBatch(); }),
+        conditionPicker(b.condition, (v) => { b.condition = localStorage.batchCondition = v; saveBatch(); }),
+        languagePicker(b.language, (v) => { b.language = localStorage.language = v; saveBatch(); })),
+      el('div', { className: 'row' },
+        el('button', { textContent: '+1', onclick: () => { b.n++; saveBatch(); } }),
+        el('button', { textContent: 'Undo', onclick: () => { b.n = 0; saveBatch(); } })));
+  }).catch(() => toast('Could not save the card')));
+}
+function endBatch() {
+  batch = null;
+  $('#batch').hidden = true;
+}
+
 setInterval(() => {
   if ($('#scan').classList.contains('active') && !document.hidden) scanFrame();
 }, 700);
@@ -121,14 +173,16 @@ const picker = (label, options, value, onchange) => {
 const conditionPicker = (value, on) => picker('Condition', Object.entries(CONDITIONS), value, on);
 const languagePicker = (value, on) => picker('Card language', LANGUAGES.map((l) => [l, l]), value, on);
 
-async function addToCollection(c, variant, price, condition, language) {
+async function addToCollection(c, variant, price, condition, language, { qty = 1, checked = true, variants = null } = {}) {
   const key = keyOf(GAME.id, c.id, variant, condition, language);
   const old = await db.get(key);
   const now = new Date().toISOString();
   await db.put({
     ...(old ?? { key, game: GAME.id, id: c.id, variant, condition, language, added: now, history: [] }),
     name: c.name, de: c.de, num: c.num, count: c.count, setName: c.setName, img: c.img,
-    qty: (old?.qty ?? 0) + 1,
+    qty: (old?.qty ?? 0) + qty,
+    checked: checked && (!old || old.checked === true),
+    variants: variants ?? old?.variants ?? null,
     price: price ?? old?.price ?? null,
     history: price ? addPoint(old?.history ?? [], price.value) : old?.history ?? [],
     updated: price ? now : old?.updated ?? null,
@@ -142,30 +196,30 @@ const addPoint = (history, value) => {
 };
 
 let shown = 0;
-async function showResult(hits, sure = false) {
+async function showResult(hits) {
   paused = true;
   navigator.vibrate?.(50);
   statusEl.textContent = '';
+  endBatch();
   const sheet = $('#sheet');
   sheet.hidden = false;
-  const auto = sure && $('#auto').checked;
-  await select(hits, 0, auto);
+  await select(hits, 0);
 }
 
-async function select(hits, n, autoAdd) {
+async function select(hits, n) {
   const token = ++shown;
   const c = info(hits[n].card);
   const body = $('#sheet-body');
   const priceBox = el('div', { className: 'price' }, 'Loading price…');
   const variantSel = el('select', { disabled: true, ariaLabel: 'Variant' });
   const addBtn = el('button', { className: 'primary', textContent: 'Add to collection', disabled: true });
-  const cond = conditionPicker(localStorage.condition ?? 'NM', (v) => (localStorage.condition = v));
+  const cond = conditionPicker($('#auto').checked ? batchCondition() : localStorage.condition ?? 'NM', (v) => (localStorage[$('#auto').checked ? 'batchCondition' : 'condition'] = v));
   const lang = languagePicker(localStorage.language ?? 'German', (v) => (localStorage.language = v));
   const others = el('div', { className: 'others' }, ...hits.map((h, i) => {
     const o = info(h.card);
     return el('img', {
       src: o.img, alt: o.name, className: i === n ? 'sel' : '', loading: 'lazy',
-      onclick: () => select(hits, i, false),
+      onclick: () => select(hits, i),
     });
   }));
   body.replaceChildren(
@@ -201,13 +255,11 @@ async function select(hits, n, autoAdd) {
   const add = async () => {
     addBtn.disabled = true;
     const price = card && priceOf(card, variantSel.value);
-    const undo = await addToCollection(c, variantSel.value, price, cond.value, lang.value);
+    const undo = await addToCollection(c, variantSel.value, price, cond.value, lang.value, { variants: card && variants });
     toast(`Added ${c.name}`, undo);
     close(hits[n].card);
   };
   addBtn.onclick = add;
-  // Auto-add only when there is nothing to choose between.
-  if (autoAdd && variants.length === 1) add();
 }
 
 function close(card) {
@@ -226,8 +278,14 @@ async function renderCollection() {
   const order = { value: (a, b) => value(b) - value(a), recent: (a, b) => b.added.localeCompare(a.added), name: (a, b) => a.name.localeCompare(b.name) };
   $('#total').textContent = euro(entries.reduce((s, e) => s + value(e), 0));
   $('#count').textContent = `${entries.reduce((s, e) => s + e.qty, 0)} cards`;
-  const list = entries.filter((e) => `${e.name} ${e.de} ${e.setName}`.toLowerCase().includes(q)).sort(order[sort]);
-  $('#list').replaceChildren(...list.map((e) => {
+  const from = parseFloat($('#from').value) || 0;
+  const needsCheck = (e) => !e.checked && (e.price?.value ?? 0) >= from;
+  const checking = $('#view').value === 'check';
+  $('#tocheck').textContent = `To check: ${entries.filter(needsCheck).length}`;
+  const list = entries.filter((e) => (!checking || needsCheck(e)) && `${e.name} ${e.de} ${e.setName}`.toLowerCase().includes(q)).sort(order[sort]);
+  $('#more').hidden = list.length <= limit;
+  // Only a page at a time: thousands of rows would stall the phone.
+  $('#list').replaceChildren(...list.slice(0, limit).map((e) => {
     const first = e.history[0]?.v, now = e.price?.value;
     const diff = first && now ? ((now - first) / first) * 100 : 0;
     const change = async (d) => {
@@ -236,15 +294,16 @@ async function renderCollection() {
       else if (confirm(`Remove ${e.name}?`)) await db.remove(e.key);
       renderCollection();
     };
-    // A new condition or language moves the entry, merging with one already there.
+    // A change of condition, language or variant moves the entry, merging with one already there.
     const move = async (patch) => {
       const next = { ...e, condition: condOf(e), language: langOf(e), ...patch };
-      next.key = keyOf(e.game, e.id, e.variant, next.condition, next.language);
-      if (next.key !== e.key) {
-        const other = await db.get(next.key);
-        await db.put(other ? { ...other, qty: other.qty + e.qty } : next);
-        await db.remove(e.key);
-      }
+      const newVariant = next.variant !== e.variant;
+      if (newVariant) Object.assign(next, { price: null, history: [], updated: null, ask: null });
+      next.key = keyOf(e.game, e.id, next.variant, next.condition, next.language);
+      const other = next.key !== e.key ? await db.get(next.key) : null;
+      await db.put(other ? { ...other, qty: other.qty + e.qty, checked: !!(other.checked && next.checked) } : next);
+      if (next.key !== e.key) await db.remove(e.key);
+      if (newVariant) await updatePrice(next.key).catch(() => toast('Price will load later'));
       renderCollection();
     };
     const ask = el('input', {
@@ -266,15 +325,29 @@ async function renderCollection() {
           Math.abs(diff) >= 1 ? el('em', { className: diff > 0 ? 'up' : 'down', textContent: ` ${diff > 0 ? '▲' : '▼'} ${Math.abs(diff).toFixed(0)}%` }) : null,
           e.price?.idProduct ? el('a', { href: cardmarketUrl(e.price.idProduct), target: '_blank', rel: 'noopener', textContent: ' ↗' }) : null),
         el('div', { className: 'listing' },
-          conditionPicker(condOf(e), (v) => move({ condition: v })),
+          e.variants?.length > 1 ? picker('Variant', e.variants.map((v) => [v, VARIANTS[v]]), e.variant, (v) => move({ variant: v })) : null,
+          conditionPicker(condOf(e), (v) => move({ condition: v, checked: true })),
           languagePicker(langOf(e), (v) => move({ language: v })),
-          el('label', {}, 'Sell €', ask))),
+          el('label', {}, 'Sell €', ask),
+          needsCheck(e) ? el('button', { textContent: '✓ Condition OK', onclick: () => move({ checked: true }) }) : null)),
       el('div', { className: 'qty' },
         el('button', { textContent: '−', onclick: () => change(-1) }),
         el('span', { textContent: e.qty }),
         el('button', { textContent: '+', onclick: () => change(1) })));
   }));
   $('#empty').hidden = entries.length > 0;
+}
+
+async function updatePrice(key) {
+  const e = await db.get(key);
+  if (!e) return;
+  const card = await fetchCard(e.id);
+  const price = priceOf(card, e.variant);
+  const cur = await db.get(key);   // may have changed or been removed meanwhile
+  if (cur) await db.put({
+    ...cur, variants: variantsOf(card), updated: new Date().toISOString(),
+    ...(price && { price, history: addPoint(cur.history, price.value) }),
+  });
 }
 
 let refreshing = false;
@@ -285,12 +358,8 @@ async function refreshPrices(force = false) {
   let done = 0, failed = 0;
   const next = async () => {
     for (let e; (e = stale.pop());) {
-      try {
-        const price = priceOf(await fetchCard(e.id), e.variant);
-        const cur = await db.get(e.key);   // may have changed or been removed meanwhile
-        if (cur && price) await db.put({ ...cur, price, history: addPoint(cur.history, price.value), updated: new Date().toISOString() });
-        done++;
-      } catch { failed++; }
+      try { await updatePrice(e.key); done++; } catch { failed++; }
+      if ((done + failed) % 50 === 0) toast(`Updating prices, ${stale.length} left`);
     }
   };
   await Promise.all([next(), next(), next(), next()]);
@@ -315,9 +384,11 @@ $('#csv').onclick = async () => {
   download('collection.csv', 'text/csv', '\ufeff' + rows.map((r) => r.map(cell).join(';')).join('\r\n'));
 };
 $('#sell').onclick = async () => {
-  const { text, cards, skipped } = sellFile(await db.all(), $('#which').value === 'duplicates');
+  const min = parseFloat($('#min').value) || 0;
+  const { text, cards, skipped, below, unchecked } = sellFile(await db.all(), $('#which').value === 'duplicates', min);
   if (!cards) return toast(skipped ? 'No Cardmarket ID yet. Tap “Update prices” first.' : 'Nothing to sell in this selection');
-  toast(`Cards exported: ${cards}${skipped ? `, ${skipped} without Cardmarket ID left out` : ''}`);
+  toast([`Cards exported: ${cards}`, below && `${below} below ${euro(min)}`, skipped && `${skipped} without Cardmarket ID`,
+    unchecked && `${unchecked} with unchecked condition`].filter(Boolean).join(', '));
   download('powertools-import.csv', 'text/csv', text);
 };
 $('#backup').onclick = async () => download('collection-backup.json', 'application/json', JSON.stringify(await db.all()));
@@ -337,16 +408,20 @@ function tab(name) {
   document.querySelectorAll('section, nav button').forEach((n) =>
     n.classList.toggle('active', (n.id || n.dataset.tab) === name));
   if (name === 'scan') startCamera();
-  else { stopCamera(); close(); renderCollection(); refreshPrices(); }
+  else { stopCamera(); close(); endBatch(); renderCollection(); refreshPrices(); }
 }
 document.querySelectorAll('nav button').forEach((b) => (b.onclick = () => tab(b.dataset.tab)));
 $('#shutter').onclick = () => { rejected = null; scanFrame(true); };
 $('#photo').onchange = (e) => { if (e.target.files[0]) scanPhoto(e.target.files[0]); e.target.value = ''; };
 $('#close').onclick = () => close();
-$('#sort').onchange = $('#search').oninput = renderCollection;
+$('#sort').onchange = $('#view').onchange = $('#search').oninput = $('#from').onchange = () => { limit = 100; renderCollection(); };
+$('#more').onclick = () => { limit += 100; renderCollection(); };
 $('#refresh').onclick = () => refreshPrices(true);
 $('#auto').checked = localStorage.auto === '1';
-$('#auto').onchange = (e) => (localStorage.auto = e.target.checked ? '1' : '0');
+$('#auto').onchange = (e) => {
+  localStorage.auto = e.target.checked ? '1' : '0';
+  if (!e.target.checked) endBatch();
+};
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) stopCamera();
   else if ($('#scan').classList.contains('active')) startCamera();

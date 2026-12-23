@@ -17,10 +17,11 @@
     <video id="video" playsinline muted></video>
     <div id="guide"></div>
     <p id="status"></p>
+    <div id="batch" hidden></div>
     <div class="controls">
       <label class="btn">Photo<input type="file" id="photo" accept="image/*" hidden></label>
       <button id="shutter" class="primary" disabled>Scan</button>
-      <label class="btn"><input type="checkbox" id="auto"> Auto-add</label>
+      <label class="btn"><input type="checkbox" id="auto"> Batch</label>
     </div>
   </section>
   <section id="collection">
@@ -32,10 +33,17 @@
       <input id="search" type="search" placeholder="Search">
       <select id="sort"><option value="value">By value</option><option value="recent">Newest</option><option value="name">By name</option></select>
     </div>
+    <div class="row">
+      <select id="view" aria-label="Show"><option value="all">Show all</option><option value="check">Check condition</option></select>
+      <label class="from">from €<input id="from" type="number" inputmode="decimal" min="0" step="0.5" value="2"></label>
+      <small id="tocheck"></small>
+    </div>
     <p id="empty">No cards yet. Scan your first one.</p>
     <ul id="list"></ul>
+    <button id="more" hidden>Show more</button>
     <div class="row">
       <select id="which" aria-label="Which cards to sell"><option value="all">All cards</option><option value="duplicates">Duplicates only</option></select>
+      <label class="from">Min €<input id="min" type="number" inputmode="decimal" min="0" step="0.1" placeholder="0"></label>
       <button id="sell" class="primary">Export for selling</button>
     </div>
     <div class="row">
