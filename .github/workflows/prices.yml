@@ -1,0 +1,23 @@
+name: Japanese prices
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['tools/build_jp.py', 'tools/jp_sets.json', '.github/workflows/prices.yml']
+permissions:
+  contents: write
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/build_jp.py out/jp.json
+      # One commit on its own branch, replaced each day, so the repository does not grow.
+      - run: |
+          cd out
+          git init -q -b prices
+          git add jp.json
+          git -c user.name=price-bot -c user.email=price-bot@users.noreply.github.com commit -qm "Japanese prices"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" prices
