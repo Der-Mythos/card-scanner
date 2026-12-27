@@ -27,7 +27,7 @@ const toast = (text, undo) => {
   t.replaceChildren(text, ...(undo ? [el('button', { textContent: 'Undo', onclick: () => { undo(); t.hidden = true; } })] : []));
   t.hidden = false;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => (t.hidden = true), 4000);
+  toast.timer = setTimeout(() => (t.hidden = true), String(text).startsWith('Not saved') ? 15000 : 4000);
 };
 
 // ---------- camera and recognition ----------
@@ -143,7 +143,7 @@ function saveBatch() {
       el('div', { className: 'row' },
         el('button', { textContent: '+1', onclick: () => { b.n++; saveBatch(); } }),
         el('button', { textContent: 'Undo', onclick: () => { b.n = 0; saveBatch(); } })));
-  }).catch(() => toast('Could not save the card')));
+  }).catch((e) => toast(`Not saved: ${e.name}: ${e.message}`)));
 }
 function endBatch() {
   batch = null;
@@ -254,10 +254,18 @@ async function select(hits, n) {
   variantSel.disabled = addBtn.disabled = false;
   const add = async () => {
     addBtn.disabled = true;
-    const price = card && priceOf(card, variantSel.value);
-    const undo = await addToCollection(c, variantSel.value, price, cond.value, lang.value, { variants: card && variants });
-    toast(`Added ${c.name}`, undo);
-    close(hits[n].card);
+    addBtn.textContent = 'Saving…';
+    try {
+      const price = card && priceOf(card, variantSel.value);
+      const undo = await addToCollection(c, variantSel.value, price, cond.value, lang.value, { variants: card && variants });
+      toast(`Added ${c.name}`, undo);
+      close(hits[n].card);
+    } catch (e) {
+      // Stay on the card and say what went wrong, so it can be tried again.
+      addBtn.disabled = false;
+      addBtn.textContent = 'Try again';
+      toast(`Not saved: ${e.name}: ${e.message}`);
+    }
   };
   addBtn.onclick = add;
 }
