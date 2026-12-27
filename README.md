@@ -19,6 +19,9 @@ In the collection set condition, language and selling price (empty = Cardmarket 
 Upload the file at TCG PowerTools (file import) and check the column assignment before publishing.
 The column names follow third-party guides, so try a few cards first.
 
+Japanese, Korean and Chinese cards are recognised through their Western artwork at best. They get no market price
+(enter your own) and are never exported, because the product ID would be the Western card's.
+
 ## New sets
 Run these two commands, then publish `data/pokemon` again (needs Python with numpy and Pillow):
 

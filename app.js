@@ -1,7 +1,7 @@
 import { loadIndex, match } from './matcher.js';
-import { fetchCard, priceOf, variantsOf, VARIANTS, cardmarketUrl, euro } from './prices.js';
+import { fetchCard, priceOf, variantsOf, VARIANTS, cardmarketUrl, searchUrl, isAsian, euro } from './prices.js';
 import * as db from './db.js';
-import { CONDITIONS, LANGUAGES, condOf, langOf, keyOf, sellFile } from './sell.js';
+import { CONDITIONS, LANGUAGES, condOf, langOf, keyOf, sellFile, valueOf } from './sell.js';
 
 // Add more games here later: each needs its own index folder and price source.
 const GAME = { id: 'pokemon', data: './data/pokemon/' };
@@ -135,7 +135,7 @@ function saveBatch() {
     const bar = $('#batch');
     bar.hidden = !b.n;
     bar.replaceChildren(
-      el('b', { textContent: `${b.n}× ${b.c.name} · ${euro(price?.value)}` }),
+      el('b', { textContent: `${b.n}× ${b.c.name} · ${isAsian(b.language) ? 'enter own price' : euro(price?.value)}` }),
       el('div', { className: 'row' },
         picker('Variant', (b.variants ?? [b.variant]).map((v) => [v, VARIANTS[v]]), b.variant, (v) => { b.variant = v; saveBatch(); }),
         conditionPicker(b.condition, (v) => { b.condition = localStorage.batchCondition = v; saveBatch(); }),
@@ -242,15 +242,23 @@ async function select(hits, n) {
   variantSel.replaceChildren(...variants.map((v) => el('option', { value: v, textContent: VARIANTS[v] })));
   const paint = () => {
     const p = card && priceOf(card, variantSel.value);
+    if (isAsian(lang.value)) {
+      priceBox.replaceChildren(
+        el('small', { textContent: `No ${lang.value} price available. Enter your own in the collection.` }),
+        el('a', { href: searchUrl(c.name), target: '_blank', rel: 'noopener', textContent: 'Search on Cardmarket ↗' }));
+      return p;
+    }
     priceBox.replaceChildren(...(p ? [
       el('strong', { textContent: euro(p.value) }),
       el('small', { textContent: `trend · from ${euro(p.low)} · 30-day ${euro(p.avg30)}` }),
-      p.idProduct ? el('a', { href: cardmarketUrl(p.idProduct), target: '_blank', rel: 'noopener', textContent: 'Open on Cardmarket ↗' }) : null,
+      p.idProduct ? el('a', { href: cardmarketUrl(p.idProduct, lang.value, cond.value), target: '_blank', rel: 'noopener', textContent: 'Open on Cardmarket ↗' }) : null,
     ].filter(Boolean) : [card ? 'No Cardmarket price for this card' : 'Offline – price will load later']));
     return p;
   };
   paint();
   variantSel.onchange = paint;
+  cond.addEventListener('change', paint);
+  lang.addEventListener('change', paint);
   variantSel.disabled = addBtn.disabled = false;
   const add = async () => {
     addBtn.disabled = true;
@@ -282,19 +290,22 @@ function close(card) {
 async function renderCollection() {
   const entries = await db.all();
   const sort = $('#sort').value, q = $('#search').value.trim().toLowerCase();
-  const value = (e) => (e.price?.value ?? 0) * e.qty;
+  const value = (e) => (valueOf(e) ?? 0) * e.qty;
   const order = { value: (a, b) => value(b) - value(a), recent: (a, b) => b.added.localeCompare(a.added), name: (a, b) => a.name.localeCompare(b.name) };
   $('#total').textContent = euro(entries.reduce((s, e) => s + value(e), 0));
   $('#count').textContent = `${entries.reduce((s, e) => s + e.qty, 0)} cards`;
   const from = parseFloat($('#from').value) || 0;
-  const needsCheck = (e) => !e.checked && (e.price?.value ?? 0) >= from;
-  const checking = $('#view').value === 'check';
+  const needsCheck = (e) => !e.checked && (valueOf(e) ?? 0) >= from;
+  const needsPrice = (e) => isAsian(langOf(e)) && !e.ask;
+  const view = $('#view').value;
+  const inView = { all: () => true, check: needsCheck, price: needsPrice }[view];
   $('#tocheck').textContent = `To check: ${entries.filter(needsCheck).length}`;
-  const list = entries.filter((e) => (!checking || needsCheck(e)) && `${e.name} ${e.de} ${e.setName}`.toLowerCase().includes(q)).sort(order[sort]);
+  const list = entries.filter((e) => inView(e) && `${e.name} ${e.de} ${e.setName}`.toLowerCase().includes(q)).sort(order[sort]);
   $('#more').hidden = list.length <= limit;
   // Only a page at a time: thousands of rows would stall the phone.
   $('#list').replaceChildren(...list.slice(0, limit).map((e) => {
-    const first = e.history[0]?.v, now = e.price?.value;
+    const asian = isAsian(langOf(e)), now = valueOf(e);
+    const first = asian ? null : e.history[0]?.v;
     const diff = first && now ? ((now - first) / first) * 100 : 0;
     const change = async (d) => {
       e.qty += d;
@@ -321,6 +332,7 @@ async function renderCollection() {
         const v = parseFloat(ask.value);
         e.ask = v > 0 ? v : null;
         await db.put(e);
+        renderCollection();
       },
     });
     return el('li', {},
@@ -329,9 +341,10 @@ async function renderCollection() {
         el('b', { textContent: e.name }),
         el('small', { textContent: `${e.setName} · ${e.num}/${e.count} · ${VARIANTS[e.variant]}` }),
         el('span', {},
-          euro(now),
+          asian && !e.ask ? el('em', { className: 'down', textContent: 'Enter your own price' }) : euro(now),
           Math.abs(diff) >= 1 ? el('em', { className: diff > 0 ? 'up' : 'down', textContent: ` ${diff > 0 ? '▲' : '▼'} ${Math.abs(diff).toFixed(0)}%` }) : null,
-          e.price?.idProduct ? el('a', { href: cardmarketUrl(e.price.idProduct), target: '_blank', rel: 'noopener', textContent: ' ↗' }) : null),
+          asian ? el('a', { href: searchUrl(e.name), target: '_blank', rel: 'noopener', textContent: ' Search ↗' })
+            : e.price?.idProduct ? el('a', { href: cardmarketUrl(e.price.idProduct, langOf(e), condOf(e)), target: '_blank', rel: 'noopener', textContent: ' ↗' }) : null),
         el('div', { className: 'listing' },
           e.variants?.length > 1 ? picker('Variant', e.variants.map((v) => [v, VARIANTS[v]]), e.variant, (v) => move({ variant: v })) : null,
           conditionPicker(condOf(e), (v) => move({ condition: v, checked: true })),
@@ -388,15 +401,15 @@ $('#csv').onclick = async () => {
   const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const rows = [['Name', 'German name', 'Set', 'Number', 'Variant', 'Condition', 'Language', 'Quantity', 'Price EUR', 'Updated'],
     ...(await db.all()).map((e) => [e.name, e.de, e.setName, `${e.num}/${e.count}`, VARIANTS[e.variant], condOf(e), langOf(e), e.qty,
-      e.price?.value?.toFixed(2).replace('.', ','), e.updated?.slice(0, 10)])];
+      valueOf(e)?.toFixed(2).replace('.', ','), e.updated?.slice(0, 10)])];
   download('collection.csv', 'text/csv', '\ufeff' + rows.map((r) => r.map(cell).join(';')).join('\r\n'));
 };
 $('#sell').onclick = async () => {
   const min = parseFloat($('#min').value) || 0;
-  const { text, cards, skipped, below, unchecked } = sellFile(await db.all(), $('#which').value === 'duplicates', min);
-  if (!cards) return toast(skipped ? 'No Cardmarket ID yet. Tap “Update prices” first.' : 'Nothing to sell in this selection');
+  const { text, cards, skipped, below, unchecked, asian } = sellFile(await db.all(), $('#which').value === 'duplicates', min);
+  if (!cards) return toast(asian ? 'Asian cards cannot be exported. List them by hand.' : skipped ? 'No Cardmarket ID yet. Tap “Update prices” first.' : 'Nothing to sell in this selection');
   toast([`Cards exported: ${cards}`, below && `${below} below ${euro(min)}`, skipped && `${skipped} without Cardmarket ID`,
-    unchecked && `${unchecked} with unchecked condition`].filter(Boolean).join(', '));
+    unchecked && `${unchecked} with unchecked condition`, asian && `${asian} Asian left out (list by hand)`].filter(Boolean).join(', '));
   download('powertools-import.csv', 'text/csv', text);
 };
 $('#backup').onclick = async () => download('collection-backup.json', 'application/json', JSON.stringify(await db.all()));

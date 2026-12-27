@@ -30,6 +30,16 @@ export function priceOf(card, variant) {
   return price.value == null ? null : price;
 }
 
-export const cardmarketUrl = (id) => `https://www.cardmarket.com/en/Pokemon/Products?idProduct=${id}`;
+// Asian cards are separate Cardmarket products: the matched price and product ID belong to the Western card.
+const ASIAN = ['Japanese', 'Korean', 'S-Chinese', 'T-Chinese'];
+export const isAsian = (language) => ASIAN.includes(language);
+
+// Cardmarket's own filter numbers, so the page shows offers like your card.
+const LANGUAGE_ID = { English: 1, French: 2, German: 3, Spanish: 4, Italian: 5, Portuguese: 8 };
+const CONDITION_ID = { MT: 1, NM: 2, EX: 3, GD: 4, LP: 5, PL: 6, PO: 7 };
+export const cardmarketUrl = (id, language, condition) => 'https://www.cardmarket.com/en/Pokemon/Products?idProduct=' + id
+  + (LANGUAGE_ID[language] ? `&language=${LANGUAGE_ID[language]}` : '')
+  + (CONDITION_ID[condition] ? `&minCondition=${CONDITION_ID[condition]}` : '');
+export const searchUrl = (name) => 'https://www.cardmarket.com/en/Pokemon/Products/Search?searchString=' + encodeURIComponent(name);
 
 export const euro = (n) => n == null ? '–' : new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(n);
